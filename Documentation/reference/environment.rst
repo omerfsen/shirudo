@@ -138,8 +138,11 @@ Honored on a target.
    * - ``DOCKER_CONFIG``
      - Directory holding ``config.json``, read when
        ``REGISTRY_AUTH_FILE`` is unset. Without either,
-       ``$HOME/.docker/config.json`` is read. An auth file that holds a
-       NUL byte is refused, wherever it is read from. Under
+       ``$HOME/.docker/config.json`` is read. The credentials are the
+       ``auth`` of the registry's own member of ``auths``. An auth file
+       that holds a NUL byte, is not one JSON object or names the
+       registry twice in ``auths`` is refused, wherever it is read
+       from, and an empty one holds no credentials. Under
        ``/etc/shirudo`` or ``/var/lib/shirudo``, an auth file and each
        directory and symbolic link on its path must pass
        :ref:`trusted-files`.

@@ -3,8 +3,7 @@
  * Copyright (c) 2026 Authors of shirudo
  *
  * The registry credentials in a container auth file, REGISTRY_AUTH_FILE:
- * a file that holds a NUL gives none, as the search for them would end
- * there.
+ * a file that holds a NUL gives none, as no JSON text holds one.
  */
 
 #include <stdlib.h>

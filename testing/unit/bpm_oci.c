@@ -97,9 +97,9 @@ static int auth_file(const char *text, size_t len, struct bpm_oci_client *c)
 }
 
 /*
- * The file is searched as a string. A NUL ahead of the registry's entry
- * left the request without credentials and without a word, and one
- * behind it took the entry from a file that is no text.
+ * A NUL ahead of the registry's entry left the request without
+ * credentials and without a word, and one behind it took the entry from
+ * a file that is no text.
  */
 static void auth_file_with_a_nul_is_refused(void)
 {
@@ -116,6 +116,81 @@ static void auth_file_with_a_nul_is_refused(void)
 	EXPECT_EQ(auth_file(ahead, sizeof(ahead) - 1, &c), -EINVAL);
 	EXPECT_STREQ(c.username, "");
 	EXPECT_EQ(auth_file(behind, sizeof(behind) - 1, &c), -EINVAL);
+	EXPECT_STREQ(c.username, "");
+}
+
+/*
+ * The credentials are the "auth" of the registry's member of "auths".
+ * The file was searched as a string: the registry's name ended at the
+ * next '}' and the next "auth" ahead of it was taken, whichever object
+ * held either.
+ */
+static void auth_file_takes_the_auths_member(void)
+{
+	/* As kubectl writes it, with a '}' in the password "p}ss". */
+	static const char brace[] =
+		"{\"auths\":{\"" REGISTRY "\":{\"username\":\"user\","
+		"\"password\":\"p}ss\",\"auth\":\"dXNlcjpwfXNz\"}}}";
+	/* REGISTRY named in another object ahead of its member of "auths". */
+	static const char ahead[] =
+		"{\"credHelpers\":{\"" REGISTRY "\":\"x\"},"
+		"\"auths\":{\"" REGISTRY "\":{\"auth\":\"dXNlcjpwYXNz\"}}}";
+	/* "other:secret" of other.example, whose value names REGISTRY. */
+	static const char value[] =
+		"{\"auths\":{\"other.example\":{\"email\":\"" REGISTRY "\","
+		"\"auth\":\"b3RoZXI6c2VjcmV0\"}}}";
+	struct bpm_oci_client c __cleanup(bpm_oci_client_clear) = {};
+
+	ASSERT_EQ(unsetenv("BPM_OCI_USERNAME"), 0);
+	ASSERT_EQ(unsetenv("BPM_OCI_SCHEME"), 0);
+	ASSERT_EQ(unsetenv("BPM_OCI_CA_FILE"), 0);
+	ASSERT_EQ(auth_file(brace, sizeof(brace) - 1, &c), 0);
+	EXPECT_STREQ(c.username, "user");
+	EXPECT_STREQ(c.password, "p}ss");
+	ASSERT_EQ(auth_file(ahead, sizeof(ahead) - 1, &c), 0);
+	EXPECT_STREQ(c.username, "user");
+	EXPECT_STREQ(c.password, "pass");
+	ASSERT_EQ(auth_file(value, sizeof(value) - 1, &c), 0);
+	EXPECT_STREQ(c.username, "");
+	EXPECT_STREQ(c.password, "");
+}
+
+/*
+ * Another registry's member is no concern of REGISTRY's, however long
+ * its "auth"; a file that is no object of members, or names REGISTRY
+ * twice, is refused, and a blank one holds no credentials.
+ */
+static void auth_file_is_an_object_of_members(void)
+{
+	static const char head[] = "{\"auths\":{\"other.example\":{\"auth\":\"";
+	static const char tail[] = "\"},\"" REGISTRY "\":{\"auth\":\"dXNlcjpwYXNz\"}}}";
+	static const char twice[] =
+		"{\"auths\":{\"" REGISTRY "\":{\"auth\":\"dXNlcjpwYXNz\"},"
+		"\"" REGISTRY "\":{\"auth\":\"b3RoZXI6c2VjcmV0\"}}}";
+	static const char array[] = "[" AUTHS "]";
+	static const char blank[] = "\n\t ";
+	size_t long_len = 2 * BPM_OCI_BASIC_ENCODED_SIZE;
+	size_t len = sizeof(head) - 1 + long_len + sizeof(tail) - 1;
+	struct bpm_oci_client c __cleanup(bpm_oci_client_clear) = {};
+	char *text;
+
+	ASSERT_EQ(unsetenv("BPM_OCI_USERNAME"), 0);
+	ASSERT_EQ(unsetenv("BPM_OCI_SCHEME"), 0);
+	ASSERT_EQ(unsetenv("BPM_OCI_CA_FILE"), 0);
+	text = xmalloc(len);
+	ASSERT_TRUE(text);
+	memcpy(text, head, sizeof(head) - 1);
+	memset(text + sizeof(head) - 1, 'A', long_len);
+	memcpy(text + sizeof(head) - 1 + long_len, tail, sizeof(tail) - 1);
+	EXPECT_EQ(auth_file(text, len, &c), 0);
+	xfree(text, len);
+	EXPECT_STREQ(c.username, "user");
+	EXPECT_STREQ(c.password, "pass");
+	EXPECT_EQ(auth_file(twice, sizeof(twice) - 1, &c), -EINVAL);
+	EXPECT_STREQ(c.username, "");
+	EXPECT_EQ(auth_file(array, sizeof(array) - 1, &c), -EINVAL);
+	EXPECT_STREQ(c.username, "");
+	EXPECT_EQ(auth_file(blank, sizeof(blank) - 1, &c), 0);
 	EXPECT_STREQ(c.username, "");
 }
 
@@ -212,6 +287,8 @@ static const struct unit_case cases[] = {
 	UNIT_CASE(manifest_layer_is_a_whole_descriptor),
 	UNIT_CASE(digest_names_a_blob_as_a_registry_does),
 	UNIT_CASE(auth_file_with_a_nul_is_refused),
+	UNIT_CASE(auth_file_takes_the_auths_member),
+	UNIT_CASE(auth_file_is_an_object_of_members),
 	UNIT_CASE(token_is_a_member_of_the_answer),
 	UNIT_CASE(token_refused_leaves_none),
 	{}

@@ -279,6 +279,76 @@ out:
 	return ret;
 }
 
+/* The "auth" of the registry's own member of an auth file's "auths". */
+struct registry_auth {
+	const char		*registry;
+	const struct json_field	*auth;
+	char			*found;
+	size_t			found_cap;
+	bool			named;
+};
+
+static int registry_auth_take(void *ctx, const char *key)
+{
+	struct registry_auth *ra = ctx;
+
+	if (strcmp(key, ra->registry))
+		return 0;
+	if (ra->named)
+		return -EINVAL;
+	ra->named = true;
+	if (ra->auth->seen && strscpy(ra->found, ra->auth->dst, ra->found_cap) < 0)
+		return -E2BIG;
+	return 0;
+}
+
+static bool text_is_blank(const char *s)
+{
+	while (*s && isspace((__u8)*s))
+		s++;
+	return !*s;
+}
+
+/*
+ * Each member's "auth" is parsed into a buffer as large as the file, so
+ * that another registry's, however long, never refuses the file.
+ */
+static int registry_auth_parse(const char *body, size_t body_len,
+			       const char *registry, struct bpm_oci_client *c)
+{
+	char found[BPM_OCI_BASIC_ENCODED_SIZE] = {};
+	struct json_field entry[] = {
+		{ "auth", JSON_T_STRING, NULL, body_len + 1, 0, NULL, 0 },
+	};
+	struct json_field member[] = {
+		{ "", JSON_T_OBJECT, NULL, 0, 0, entry, ARRAY_SIZE(entry) },
+	};
+	struct registry_auth ra = {
+		.registry = registry,
+		.auth = &entry[0],
+		.found = found,
+		.found_cap = sizeof(found),
+	};
+	struct json_map auths = { registry_auth_take, &ra };
+	struct json_field root[] = {
+		{ "auths", JSON_T_MAP, &auths, 0, 0, member, ARRAY_SIZE(member) },
+	};
+	int ret;
+
+	if (text_is_blank(body))
+		return 0;
+	entry[0].dst = xmalloc(body_len + 1);
+	if (!entry[0].dst)
+		return -ENOMEM;
+	ret = json_parse(body, body_len, root, ARRAY_SIZE(root));
+	xfree(entry[0].dst, body_len + 1);
+	if (!ret && found[0])
+		ret = decode_basic(found, c->username, sizeof(c->username),
+				   c->password, sizeof(c->password));
+	memzero_explicit(found, sizeof(found));
+	return ret;
+}
+
 static int load_registry_auth(const char *registry, struct bpm_oci_client *c)
 {
 	const char *authfile = getenv("REGISTRY_AUTH_FILE");
@@ -286,10 +356,8 @@ static int load_registry_auth(const char *registry, struct bpm_oci_client *c)
 	const char *password = getenv("BPM_OCI_PASSWORD");
 	const char *docker = getenv("DOCKER_CONFIG");
 	char path[PATH_MAX];
-	char needle[BPM_MAX_ENDPOINT + 8];
 	__u8 *body = NULL;
 	size_t body_len = 0;
-	char *p, *end, *auth;
 	int ret;
 
 	if (username && password) {
@@ -313,8 +381,6 @@ static int load_registry_auth(const char *registry, struct bpm_oci_client *c)
 			return -ENAMETOOLONG;
 		authfile = path;
 	}
-	if (strsprintf(needle, sizeof(needle), "\"%s\"", registry) < 0)
-		return -ENAMETOOLONG;
 	ret = read_file(authfile, 4u * 1024u * 1024u, &body, &body_len);
 	if (ret)
 		return ret == -ENOENT ? 0 : ret;
@@ -322,40 +388,7 @@ static int load_registry_auth(const char *registry, struct bpm_oci_client *c)
 		xfree(body, body_len + 1);
 		return -EINVAL;
 	}
-	/*
-	 * The auth file is local input; require the registry key and auth
-	 * member to occur in the same JSON object before accepting
-	 * credentials.
-	 */
-	p = span_find((char *)body, strlen((char *)body), needle);
-	if (!p) {
-		xfree(body, body_len + 1);
-		return 0;
-	}
-	end = strchr(p, '}');
-	if (!end) {
-		xfree(body, body_len + 1);
-		return -EINVAL;
-	}
-	auth = span_find(p, strlen(p), "\"auth\"");
-	if (!auth || auth > end) {
-		xfree(body, body_len + 1);
-		return 0;
-	}
-	auth = strchr(auth, ':');
-	if (!auth) {
-		xfree(body, body_len + 1);
-		return -EINVAL;
-	}
-	auth++;
-	while (*auth && isspace((__u8)*auth))
-		auth++;
-	if (*auth != '"') {
-		xfree(body, body_len + 1);
-		return -EINVAL;
-	}
-	ret = decode_basic(auth + 1, c->username, sizeof(c->username),
-			   c->password, sizeof(c->password));
+	ret = registry_auth_parse((const char *)body, body_len, registry, c);
 	xfree(body, body_len + 1);
 	return ret;
 }
